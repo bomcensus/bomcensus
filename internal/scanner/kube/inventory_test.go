@@ -339,6 +339,9 @@ func TestWritableDirs(t *testing.T) {
 	if got := writableDirs(p, &p.Spec.Containers[0]); !slices.Equal(got, []string{"/scratch", "/cache"}) {
 		t.Errorf("writable dirs %v", got)
 	}
+	if got := emptyDirs(p, &p.Spec.Containers[0]); !slices.Equal(got, []string{"/scratch", "/ro", "/sub", "/cache"}) {
+		t.Errorf("empty dirs %v", got)
+	}
 }
 
 func TestListAllPaging(t *testing.T) {

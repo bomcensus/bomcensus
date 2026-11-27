@@ -131,6 +131,9 @@ type mountTable struct {
 	// duplicates are bind mounts whose content is reachable through another
 	// mount of the same file system.
 	duplicates map[string]bool
+	// emptyDirs are mounts of a container root that show an emptyDir
+	// volume of the kubelet; see markEmptyDirs.
+	emptyDirs map[string]bool
 }
 
 // loadMounts reads the mount table that applies to env.Root: the probe's own
@@ -141,19 +144,26 @@ func loadMounts(env *collect.Env) *mountTable {
 	if proc == "" {
 		proc = "/proc"
 	}
-	var file string
+	self := filepath.Join(proc, "self", "mountinfo")
 	switch root := strings.TrimSuffix(env.Root, "/"); {
 	case root == "":
-		file = filepath.Join(proc, "self", "mountinfo")
+		return readMountinfo(self)
 	case strings.HasPrefix(root, proc+"/") && strings.HasSuffix(root, "/root"):
 		pid := strings.TrimSuffix(strings.TrimPrefix(root, proc+"/"), "/root")
 		if _, err := strconv.Atoi(pid); err != nil {
 			return nil
 		}
-		file = filepath.Join(proc, pid, "mountinfo")
+		t := readMountinfo(filepath.Join(proc, pid, "mountinfo"))
+		if t != nil {
+			t.markEmptyDirs(readMountinfo(self))
+		}
+		return t
 	default:
 		return nil
 	}
+}
+
+func readMountinfo(file string) *mountTable {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil
@@ -162,8 +172,38 @@ func loadMounts(env *collect.Env) *mountTable {
 	return parseMountinfo(f)
 }
 
+// markEmptyDirs marks the mounts of a container root that show an emptyDir
+// volume, found by the directory of the kubelet they come from. That
+// directory is the root of the mount, or for a memory-backed volume the
+// mount point on the host (host may be nil).
+func (t *mountTable) markEmptyDirs(host *mountTable) {
+	for point, m := range t.byPoint {
+		if point == "/" {
+			continue
+		}
+		if isEmptyDir(m.root) {
+			t.emptyDirs[point] = true
+			continue
+		}
+		if host == nil {
+			continue
+		}
+		for _, h := range host.byPoint {
+			if h.majorMinor == m.majorMinor && under(m.root, h.root) &&
+				isEmptyDir(path.Join(h.point, strings.TrimPrefix(m.root, h.root))) {
+				t.emptyDirs[point] = true
+				break
+			}
+		}
+	}
+}
+
+func isEmptyDir(p string) bool {
+	return strings.Contains(p, "/volumes/kubernetes.io~empty-dir/")
+}
+
 func parseMountinfo(r io.Reader) *mountTable {
-	t := &mountTable{byPoint: map[string]mount{}, duplicates: map[string]bool{}}
+	t := &mountTable{byPoint: map[string]mount{}, duplicates: map[string]bool{}, emptyDirs: map[string]bool{}}
 	var all []mount
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
@@ -229,6 +269,17 @@ func unescapeMount(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+// cleanPaths returns the absolute paths of ps, cleaned.
+func cleanPaths(ps []string) []string {
+	var out []string
+	for _, p := range ps {
+		if strings.HasPrefix(p, "/") {
+			out = append(out, path.Clean(p))
+		}
+	}
+	return out
 }
 
 // cleanWalkPaths returns the absolute paths of ps, cleaned, sorted and
@@ -388,20 +439,34 @@ func (c *collector) walkDir(ctx context.Context, logical string, parentDev uint6
 
 // enterMount decides whether a directory that may be a mount point is
 // walked. Pseudo and remote file systems and duplicate bind mounts are not.
+// With Inputs.RootFSOnly, only emptyDir volumes are.
 func (c *collector) enterMount(fd int, logical string, dev, parentDev uint64) bool {
 	if c.mounts != nil {
 		if m, ok := c.mounts.byPoint[logical]; ok {
+			if c.in.RootFSOnly {
+				// A volume mounted twice is walked once (visitedDirs).
+				return c.emptyDir(logical) && !skipFSType(m.fsType)
+			}
 			return !skipFSType(m.fsType) && !c.mounts.duplicates[logical]
 		}
 	}
 	if dev == parentDev {
 		return true
 	}
+	if c.in.RootFSOnly && !c.emptyDir(logical) {
+		return false
+	}
 	var sfs syscall.Statfs_t
 	if err := syscall.Fstatfs(fd, &sfs); err != nil {
 		return false
 	}
 	return !skippedFSMagic[int64(sfs.Type)]
+}
+
+// emptyDir reports whether the mount point logical is an emptyDir volume of
+// the inspected container.
+func (c *collector) emptyDir(logical string) bool {
+	return slices.Contains(c.emptyDirs, logical) || c.mounts != nil && c.mounts.emptyDirs[logical]
 }
 
 // errnoText is the error without the path of a *fs.PathError.

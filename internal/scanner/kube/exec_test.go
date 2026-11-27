@@ -146,7 +146,7 @@ func TestCollectFull(t *testing.T) {
 		t.Errorf("sections host=%v packages=%v artifacts=%v processes=%v containers=%v",
 			r.Host != nil, r.Packages != nil, r.Artifacts != nil, r.Processes != nil, r.Containers != nil)
 	}
-	if want := "GOMEMLIMIT=64MiB GOMAXPROCS=1 mem=64 runtime=30 scan_containers=false"; r.Host == nil || r.Host.Kernel != want {
+	if want := "GOMEMLIMIT=64MiB GOMAXPROCS=1 mem=64 runtime=30 scan_containers=false root_fs_only=true empty_dirs=[" + e.dir + "]"; r.Host == nil || r.Host.Kernel != want {
 		t.Errorf("limits seen by the probe: %q, want %q", r.Host.Kernel, want)
 	}
 	if r.Artifacts != nil && !slices.Equal(r.Artifacts.WalkPaths, []string{"/"}) {

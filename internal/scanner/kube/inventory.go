@@ -119,7 +119,10 @@ type Container struct {
 	StartedAt   time.Time
 	// WritableDirs are mount paths of writable emptyDir volumes, candidates
 	// for placing the probe.
-	WritableDirs           []string
+	WritableDirs []string
+	// EmptyDirs are mount paths of all emptyDir volumes, walked with the
+	// root file system.
+	EmptyDirs              []string
 	ReadOnlyRootFilesystem bool
 }
 
@@ -579,7 +582,7 @@ func podFrom(p *corev1.Pod, kind, name, nodeOS, nodeArch string) Pod {
 }
 
 func containerFrom(p *corev1.Pod, ct *corev1.Container) Container {
-	c := Container{Name: ct.Name, ImageRef: ct.Image, WritableDirs: writableDirs(p, ct)}
+	c := Container{Name: ct.Name, ImageRef: ct.Image, WritableDirs: writableDirs(p, ct), EmptyDirs: emptyDirs(p, ct)}
 	if sc := ct.SecurityContext; sc != nil && sc.ReadOnlyRootFilesystem != nil {
 		c.ReadOnlyRootFilesystem = *sc.ReadOnlyRootFilesystem
 	}
@@ -606,6 +609,18 @@ func containerStatus(p *corev1.Pod, name string) *corev1.ContainerStatus {
 // writableDirs returns the mount paths of the container's writable emptyDir
 // volumes, in spec order.
 func writableDirs(p *corev1.Pod, ct *corev1.Container) []string {
+	return emptyDirMounts(p, ct, func(m corev1.VolumeMount) bool {
+		return !m.ReadOnly && m.SubPath == "" && m.SubPathExpr == ""
+	})
+}
+
+// emptyDirs returns the mount paths of all the container's emptyDir
+// volumes, in spec order.
+func emptyDirs(p *corev1.Pod, ct *corev1.Container) []string {
+	return emptyDirMounts(p, ct, func(corev1.VolumeMount) bool { return true })
+}
+
+func emptyDirMounts(p *corev1.Pod, ct *corev1.Container, keep func(corev1.VolumeMount) bool) []string {
 	empty := map[string]bool{}
 	for _, v := range p.Spec.Volumes {
 		if v.EmptyDir != nil {
@@ -614,7 +629,7 @@ func writableDirs(p *corev1.Pod, ct *corev1.Container) []string {
 	}
 	var out []string
 	for _, m := range ct.VolumeMounts {
-		if empty[m.Name] && !m.ReadOnly && m.SubPath == "" && m.SubPathExpr == "" && strings.HasPrefix(m.MountPath, "/") {
+		if empty[m.Name] && keep(m) && strings.HasPrefix(m.MountPath, "/") {
 			out = append(out, m.MountPath)
 		}
 	}

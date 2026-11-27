@@ -473,6 +473,15 @@ type Policy struct {
 	// processes and the archives they hold open are inspected. Container
 	// roots are image content and are always walked whole.
 	WalkPaths []string `json:"walk_paths,omitempty"`
+	// RootFSOnly keeps the walk on the root file system and the mount
+	// points of EmptyDirs: no other mount point below "/" is entered. It is
+	// set for a collection inside a container, whose other mounts are
+	// persistent volumes, configuration and node directories. Older probes
+	// ignore it.
+	RootFSOnly bool `json:"root_fs_only,omitempty"`
+	// EmptyDirs are the mount points of the emptyDir volumes of the
+	// container, walked with RootFSOnly.
+	EmptyDirs []string `json:"empty_dirs,omitempty"`
 	// CollectCmdline can be turned off to leave command lines out entirely.
 	CollectCmdline bool `json:"collect_cmdline"`
 	// ScanContainers reads the content of running containers on a host.

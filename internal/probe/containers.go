@@ -38,7 +38,7 @@ const (
 	// Content that is not part of the image (volumes seen through the
 	// container root) can be this old in the report.
 	imageScanMaxAge = 24 * time.Hour
-	imageScanKey    = "probe.image.v1."
+	imageScanKey    = "probe.image.v3."
 )
 
 // imageScan is the content read for one image digest.
@@ -329,10 +329,11 @@ func (r *runner) scanImage(ctx context.Context, ct *report.Container, root strin
 	}
 	pkgs, ix := pkgdb.Collect(ctx, env)
 	img.owner = ix
-	// The container root is image content: it is walked whole whatever the
-	// walk paths of the host are.
+	// The root file system of the container is image content: it is walked
+	// whole whatever the walk paths of the host are. Of its volumes, only
+	// emptyDir volumes are walked.
 	in := artifact.Inputs{Owner: ix.Owner, Running: running, OpenFiles: open.forRoot(root), WalkPaths: []string{"/"},
-		Detectors: r.detectors}
+		RootFSOnly: true, Detectors: r.detectors}
 	arts := artifact.Collect(ctx, env, in)
 
 	img.coverage = report.CoverageFull

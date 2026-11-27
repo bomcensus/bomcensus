@@ -71,9 +71,9 @@ func main() {
 		switch s {
 		case report.SectionHost:
 			r.Host = &report.HostSection{SectionMeta: meta, Hostname: host, Arch: "fake",
-				Kernel: fmt.Sprintf("GOMEMLIMIT=%s GOMAXPROCS=%s mem=%d runtime=%d scan_containers=%t",
+				Kernel: fmt.Sprintf("GOMEMLIMIT=%s GOMAXPROCS=%s mem=%d runtime=%d scan_containers=%t root_fs_only=%t empty_dirs=%v",
 					os.Getenv("GOMEMLIMIT"), os.Getenv("GOMAXPROCS"), req.Policy.MemoryLimitMB,
-					req.Policy.MaxRuntimeSeconds, req.Policy.ScanContainers)}
+					req.Policy.MaxRuntimeSeconds, req.Policy.ScanContainers, req.Policy.RootFSOnly, req.Policy.EmptyDirs)}
 		case report.SectionPackages:
 			m := meta
 			if partial {

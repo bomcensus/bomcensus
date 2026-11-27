@@ -351,6 +351,7 @@ A container that the kubelet created for a pod carries the pod's uid in its labe
 - Versions from version commands come from exec only: the node agent reads container roots from the node and extracts versions statically. Image content collected through exec replaces content that a node agent read, and an image known only from node agents is collected once through exec. In the runtime layer, a file that an exec collected after the container started is taken from the exec.
 - Listening ports (Processes, "listen 포트"): a socket in a pod's network is listed under the workload, with the node that saw it. Sockets in the node's network, including those of `hostNetwork` pods, stay with the node.
 - Go symbol checks of such a container are also asked of the node agent.
+- Only the root file system of a container (the image and its writable layer) and its `emptyDir` volumes are read as its content, by the node agent and by an exec collection. Other volumes are not read: `hostPath` directories and the node root of the node agent, configMap and Secret volumes, persistent volumes of any kind, and docker volumes.
 - The node agent's collection raises the coverage of a pod container; it does not lower what exec collected.
 
 Links need a node agent and a scanner of this release, and one cluster sync after the upgrade.
@@ -716,6 +717,6 @@ Files that are only stored on a host, such as downloads in a home directory, are
 
 To inventory software that is installed but not running, add **detect directories** in the console (Settings, "감지 대상 디렉터리") and assign them to agents (agent page) and to scan targets (scan target form). Each assigned directory is walked recursively with the built-in exclusions (`/proc`, `/sys`, `/dev`, `/run`, container storage, pseudo and network file systems). A directory that does not exist on a host, or is a symbolic link, is skipped without reducing coverage. Changing the directories of an agent makes it collect its artifacts on its next poll.
 
-Container roots are image content and are always walked whole: containers seen by a host agent and containers collected through Kubernetes exec.
+Container roots are image content and are always walked whole: containers seen by a host agent and containers collected through Kubernetes exec. The walk stays on the root file system of the container and its `emptyDir` volumes, and does not enter other volumes.
 
 When upgrading from a version that walked the whole file system, hosts have no detect directories at first. Their next collection only reports running software, and findings of files that are no longer reported are resolved.

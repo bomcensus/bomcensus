@@ -52,6 +52,15 @@ type Inputs struct {
 	// WalkPaths are the logical directories walked. Empty means no walk:
 	// only Running and OpenFiles are inspected.
 	WalkPaths []string
+	// RootFSOnly keeps the walk on the file system of the inspected root
+	// and its emptyDir volumes: no other mount point below it is entered. A
+	// container root is walked so: its other mounts are persistent volumes,
+	// configuration and node directories, not software of the container.
+	RootFSOnly bool
+	// EmptyDirs are the mount points of the emptyDir volumes of the
+	// container, for RootFSOnly. Those of a container root under
+	// /proc/<pid>/root are found from its mount table.
+	EmptyDirs []string
 	// Detectors replaces the built-in table (Detectors) when not nil; see
 	// Load.
 	Detectors []*Detector
@@ -86,6 +95,8 @@ type collector struct {
 	// walkPaths are the logical directories the walk starts at, cleaned
 	// and without nested duplicates.
 	walkPaths []string
+	// emptyDirs are Inputs.EmptyDirs, cleaned.
+	emptyDirs []string
 	// walked are the walk paths that could be opened.
 	walked []string
 
@@ -146,6 +157,7 @@ func newCollector(env *collect.Env, in Inputs) *collector {
 		limits:        defaultArchiveLimits,
 		exec:          defaultExecLimits,
 		walkPaths:     cleanWalkPaths(in.WalkPaths),
+		emptyDirs:     cleanPaths(in.EmptyDirs),
 		runningByPath: map[string]int{},
 		seenExe:       map[fileID]bool{},
 		seenJar:       map[fileID]bool{},

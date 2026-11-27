@@ -172,6 +172,57 @@ func TestParseMountinfo(t *testing.T) {
 	}
 }
 
+func TestEnterMountRootFSOnly(t *testing.T) {
+	const host = `22 1 8:1 / / rw - ext4 /dev/sda1 rw
+23 22 0:60 / /var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/mem rw - tmpfs tmpfs rw
+24 22 0:61 / /var/lib/kubelet/pods/u1/volumes/kubernetes.io~configmap/cfg rw - tmpfs tmpfs rw
+25 22 8:2 / /var/lib/kubelet rw - xfs /dev/sdb1 rw
+`
+	const ctr = `40 39 0:70 / / rw - overlay overlay rw
+41 40 0:80 / /proc rw - proc proc rw
+42 40 8:1 / /host rw - ext4 /dev/sda1 rw
+43 40 8:1 /var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/data /data rw - ext4 /dev/sda1 rw
+44 40 8:2 /pods/u1/volumes/kubernetes.io~empty-dir/cache /cache rw - xfs /dev/sdb1 rw
+45 40 0:60 / /mem rw - tmpfs tmpfs rw
+46 40 0:61 / /etc/cfg rw - tmpfs tmpfs rw
+47 40 8:5 / /pvc rw - ext4 /dev/sde1 rw
+48 40 0:90 / /given rw - ext4 /dev/sdf1 rw
+`
+	mounts := parseMountinfo(strings.NewReader(ctr))
+	mounts.markEmptyDirs(parseMountinfo(strings.NewReader(host)))
+	for _, tc := range []struct {
+		dir       string
+		dev       uint64
+		all, root bool
+	}{
+		{"/usr", 70, true, true},
+		{"/proc", 80, false, false},
+		{"/host", 1, true, false},
+		{"/data", 1, false, true}, // emptyDir, also reachable through /host
+		{"/cache", 2, true, true}, // emptyDir in a kubelet directory of its own
+		{"/mem", 60, true, true},  // memory-backed emptyDir
+		{"/etc/cfg", 61, true, false},
+		{"/pvc", 5, true, false},
+		{"/given", 90, true, true}, // Inputs.EmptyDirs
+	} {
+		for _, rootOnly := range []bool{false, true} {
+			want := tc.all
+			if rootOnly {
+				want = tc.root
+			}
+			c := &collector{in: Inputs{RootFSOnly: rootOnly}, mounts: mounts, emptyDirs: []string{"/given"}}
+			if got := c.enterMount(-1, tc.dir, tc.dev, 70); got != want {
+				t.Errorf("%s root fs only %v: enter = %v, want %v", tc.dir, rootOnly, got, want)
+			}
+		}
+	}
+	// Without a mount table, a change of device is a mount point.
+	c := &collector{in: Inputs{RootFSOnly: true}, emptyDirs: []string{"/given"}}
+	if c.enterMount(-1, "/x", 9, 70) || !c.enterMount(-1, "/usr", 70, 70) {
+		t.Error("statfs fallback with root fs only")
+	}
+}
+
 func TestExcluded(t *testing.T) {
 	c := newCollector(testEnv("/"), Inputs{})
 	c.excludes = buildExcludes([]string{"/opt/skip/", "/home/*/cache"})
