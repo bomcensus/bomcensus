@@ -357,6 +357,8 @@ func TestSpoolAndOrderedRetry(t *testing.T) {
 	h.wait("first report spooled", func() bool { return countSpool() == 1 })
 	h.srv.Queue(map[string]any{"type": "collect", "id": "c2", "sections": []string{"host", "packages"}})
 	h.wait("second report spooled", func() bool { return countSpool() == 2 })
+	// An unacknowledged directive is sent again after the restart.
+	h.wait("collect acknowledged", func() bool { return h.srv.Acked("c2") })
 	if d := lastPoll(h).SectionDigests; len(d) != 0 {
 		t.Fatalf("digests updated before upload: %v", d)
 	}
