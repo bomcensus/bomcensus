@@ -185,11 +185,13 @@ func (s *Service) apply(ctx context.Context, sender Sender, reportID string, r *
 			return err
 		}
 		var assetID, container string
+		var host hostApplied
 		if subj.k8s != nil {
 			assetID, err = s.applyK8sContainer(ctx, tx, subj, r)
 			container = subj.k8s.Container
 		} else {
-			assetID, err = s.applyHost(ctx, tx, sender, subj, r)
+			host, err = s.applyHost(ctx, tx, sender, subj, r)
+			assetID = host.assetID
 		}
 		if err != nil {
 			return err
@@ -202,8 +204,10 @@ func (s *Service) apply(ctx context.Context, sender Sender, reportID string, r *
 				return err
 			}
 			containers := r.Containers != nil && !r.Containers.Unchanged
-			if err := s.applyPodLinks(ctx, tx, assetID, containers); err != nil {
-				return err
+			if host.podData || r.GoSymbols != nil {
+				if err := s.applyPodLinks(ctx, tx, assetID, containers); err != nil {
+					return err
+				}
 			}
 		}
 		if assetID != "" {

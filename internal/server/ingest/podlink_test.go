@@ -5,6 +5,7 @@
 package ingest
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -91,5 +92,25 @@ func TestNodeAgentPodContainer(t *testing.T) {
 	must(t, err)
 	if pod.Containers[0].Coverage != store.CoverageFull {
 		t.Fatalf("pod coverage after a partial node report %+v", pod.Containers[0])
+	}
+
+	// A report with nothing the workload takes from the host leaves its
+	// findings; one with the host's processes recomputes them.
+	in, err := f.db.FindingInputs(ctx, wl.ID)
+	must(t, err)
+	_, err = f.db.ApplyFindings(ctx, wl.ID, nil, in.Stamp)
+	must(t, err)
+	t2 := t1.Add(time.Minute)
+	must(t, f.ingest(t, f.agent, &report.Report{SchemaVersion: report.SchemaVersion, CollectedAt: t2,
+		Subject:   &report.Subject{Kind: report.SubjectSelf},
+		Processes: &report.ProcessesSection{SectionMeta: report.SectionMeta{Unchanged: true, Coverage: report.CoverageFull, CollectedAt: t2}}}))
+	dirty, err := f.db.DirtyFindingAssets(ctx, 10)
+	must(t, err)
+	if slices.Contains(dirty, wl.ID) {
+		t.Fatalf("workload dirty after an unchanged host report: %v", dirty)
+	}
+	must(t, f.ingest(t, f.agent, hostReport(t2.Add(time.Minute))))
+	if dirty, _ := f.db.DirtyFindingAssets(ctx, 10); !slices.Contains(dirty, wl.ID) {
+		t.Fatalf("workload not dirty after a host report: %v", dirty)
 	}
 }

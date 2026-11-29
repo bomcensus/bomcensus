@@ -17,18 +17,26 @@ import (
 	"github.com/bomcensus/bomcensus/internal/server/store"
 )
 
-// applyHost applies a report about a host (subject self or scan_target) and
-// returns the asset id.
-func (s *Service) applyHost(ctx context.Context, tx store.Store, sender Sender, subj subject, r *report.Report) (string, error) {
+// hostApplied is what apply needs of an applied host report.
+type hostApplied struct {
+	assetID string
+	// podData is set when what the workloads of the host's pod containers
+	// take from the host may have changed: their sections were applied, or
+	// the host had not reported within store.NodeEvidenceMaxAge.
+	podData bool
+}
+
+// applyHost applies a report about a host (subject self or scan_target).
+func (s *Service) applyHost(ctx context.Context, tx store.Store, sender Sender, subj subject, r *report.Report) (hostApplied, error) {
 	at := s.reportTime(r, nil)
 	ref, method, address, err := s.hostAsset(ctx, tx, sender, subj, r, at)
 	if err != nil {
-		return "", err
+		return hostApplied{}, err
 	}
 	assetID := ref.ID
 	detail, err := tx.GetAsset(ctx, assetID)
 	if err != nil {
-		return "", fmt.Errorf("ingest: get asset: %w", err)
+		return hostApplied{}, fmt.Errorf("ingest: get asset: %w", err)
 	}
 	stored := map[sectionKey]store.SectionState{}
 	for _, st := range detail.Sections {
@@ -77,7 +85,7 @@ func (s *Service) applyHost(ctx context.Context, tx store.Store, sender Sender, 
 	if ctrP.apply {
 		h, err := s.applyHostContainers(ctx, tx, assetID, detail.Containers, ctrP, r.Containers, ids)
 		if err != nil {
-			return "", err
+			return hostApplied{}, err
 		}
 		hashes = append(hashes, h...)
 		containerName = runtimeNames(detail.Containers, r.Containers.Containers)
@@ -85,23 +93,23 @@ func (s *Service) applyHost(ctx context.Context, tx store.Store, sender Sender, 
 	if pkgP.apply || artP.apply {
 		h, err := s.applyHostSoftware(ctx, tx, assetID, distro, pkgP, artP, r, ids)
 		if err != nil {
-			return "", err
+			return hostApplied{}, err
 		}
 		hashes = append(hashes, h...)
 	}
 	if err := recordHashes(ctx, tx, ids, hashes, at); err != nil {
-		return "", err
+		return hostApplied{}, err
 	}
 	if procP.apply {
 		procs := processObservations(r.Processes.Processes, containerName)
 		if err := linkByPath(ctx, tx, assetID, procs, nil); err != nil {
-			return "", err
+			return hostApplied{}, err
 		}
 		_, err := tx.ReplaceProcesses(ctx, store.ProcessScope{AssetID: assetID}, store.ProcessSnapshot{
 			At: procP.at, Processes: procs, UnownedPorts: unownedPorts(r.Processes.UnownedPorts),
 		})
 		if err != nil {
-			return "", fmt.Errorf("ingest: replace processes: %w", err)
+			return hostApplied{}, fmt.Errorf("ingest: replace processes: %w", err)
 		}
 	}
 
@@ -113,13 +121,14 @@ func (s *Service) applyHost(ctx context.Context, tx store.Store, sender Sender, 
 		}
 	}
 	if err := tx.SetSectionStates(ctx, assetID, states); err != nil {
-		return "", fmt.Errorf("ingest: set section states: %w", err)
+		return hostApplied{}, fmt.Errorf("ingest: set section states: %w", err)
 	}
 	facts.Coverage, facts.CoverageReason = hostCoverage(stored)
 	if err := tx.UpdateAssetFacts(ctx, assetID, facts); err != nil {
-		return "", fmt.Errorf("ingest: update asset: %w", err)
+		return hostApplied{}, fmt.Errorf("ingest: update asset: %w", err)
 	}
-	return assetID, nil
+	stale := detail.LastSeen.Before(at.Add(-store.NodeEvidenceMaxAge))
+	return hostApplied{assetID: assetID, podData: artP.apply || procP.apply || ctrP.apply || stale}, nil
 }
 
 // hostAsset finds or creates the host asset of the report and links the
