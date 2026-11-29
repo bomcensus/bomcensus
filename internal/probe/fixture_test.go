@@ -276,6 +276,18 @@ func TestFixtureWalkPaths(t *testing.T) {
 
 func TestFixtureContainers(t *testing.T) {
 	f := newFixture(t, false)
+	// ct1 has an emptyDir volume and a persistent volume: the first is
+	// walked as the container's, the second not at all.
+	ct1, err := os.Readlink(filepath.Join(f.proc, strconv.Itoa(ct1PID), "root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.proc, strconv.Itoa(ct1PID), "mountinfo"), []byte(`40 39 0:70 / / rw - overlay overlay rw
+41 40 8:1 /var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/cache /cache rw - ext4 /dev/sda1 rw
+42 40 8:5 / /data rw - ext4 /dev/sde1 rw
+`))
+	write(t, filepath.Join(ct1, "cache/tool.jar"), jarBytes(t, "org.example", "tool", "2.0"))
+	write(t, filepath.Join(ct1, "data/big.jar"), jarBytes(t, "org.example", "big", "1.0"))
 	rep := f.run(t, report.Request{Sections: []string{report.SectionContainers}})
 	if rep.Host != nil || rep.Packages != nil || rep.Processes != nil || rep.Artifacts != nil {
 		t.Errorf("sections that were not requested are present")
@@ -302,6 +314,8 @@ func TestFixtureContainers(t *testing.T) {
 		switch {
 		case a.Path == "/app/runtime.jar":
 			t.Errorf("writable-layer file in the image scope: %+v", a)
+		case strings.HasPrefix(a.Path, "/cache/") || strings.HasPrefix(a.Path, "/data/"):
+			t.Errorf("volume file in the image scope: %+v", a)
 		case a.Path == "/app/image.jar" && a.Nested == nil:
 			image = a.Layer == report.LayerImage && a.Version == "3.0"
 		}
@@ -321,8 +335,9 @@ func TestFixtureContainers(t *testing.T) {
 	if c1.Coverage != report.CoverageFull {
 		t.Errorf("ct1 coverage = %s (%s)", c1.Coverage, c1.Reason)
 	}
-	if len(c1.RuntimeArtifacts) != 1 || c1.RuntimeArtifacts[0].Path != "/app/runtime.jar" ||
-		c1.RuntimeArtifacts[0].Layer != report.LayerRuntime || c1.RuntimeArtifacts[0].Version != "0.1" {
+	if len(c1.RuntimeArtifacts) != 2 || c1.RuntimeArtifacts[0].Path != "/app/runtime.jar" ||
+		c1.RuntimeArtifacts[0].Layer != report.LayerRuntime || c1.RuntimeArtifacts[0].Version != "0.1" ||
+		c1.RuntimeArtifacts[1].Path != "/cache/tool.jar" || c1.RuntimeArtifacts[1].Layer != report.LayerRuntime {
 		t.Errorf("ct1 runtime artifacts = %+v", c1.RuntimeArtifacts)
 	}
 	if c2 := cts[ct2ID]; c2.Coverage != report.CoveragePartial || !strings.Contains(c2.Reason, "writable layer not found") {

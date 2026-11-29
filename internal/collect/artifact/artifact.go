@@ -52,6 +52,19 @@ type Inputs struct {
 	// WalkPaths are the logical directories walked. Empty means no walk:
 	// only Running and OpenFiles are inspected.
 	WalkPaths []string
+	// RootFSOnly keeps the walk on the file system of the inspected root
+	// and the mount points of EmptyDirs: no other mount point below it is
+	// entered. A container root is walked so: its other mounts are
+	// persistent volumes, configuration and node directories. Files off the
+	// root file system (in EmptyDirs, or running or open files of other
+	// mounts) are not image content: their Layer is LayerRuntime.
+	RootFSOnly bool
+	// EmptyDirs are the mount points of the emptyDir volumes of the
+	// container, for RootFSOnly; see also EmptyDirs.
+	EmptyDirs []string
+	// VolumesOnly, with RootFSOnly, reports only files off the root file
+	// system.
+	VolumesOnly bool
 	// Detectors replaces the built-in table (Detectors) when not nil; see
 	// Load.
 	Detectors []*Detector
@@ -86,6 +99,8 @@ type collector struct {
 	// walkPaths are the logical directories the walk starts at, cleaned
 	// and without nested duplicates.
 	walkPaths []string
+	// emptyDirs are Inputs.EmptyDirs, cleaned.
+	emptyDirs []string
 	// walked are the walk paths that could be opened.
 	walked []string
 
@@ -146,6 +161,7 @@ func newCollector(env *collect.Env, in Inputs) *collector {
 		limits:        defaultArchiveLimits,
 		exec:          defaultExecLimits,
 		walkPaths:     cleanWalkPaths(in.WalkPaths),
+		emptyDirs:     cleanPaths(in.EmptyDirs),
 		runningByPath: map[string]int{},
 		seenExe:       map[fileID]bool{},
 		seenJar:       map[fileID]bool{},
@@ -166,6 +182,9 @@ func (c *collector) run(ctx context.Context) *report.ArtifactsSection {
 	running := c.sameRoot(c.in.Running)
 	for i := range running {
 		running[i].Path = trimDeleted(running[i].Path)
+	}
+	if c.in.VolumesOnly {
+		running = slices.DeleteFunc(running, func(r RunningExe) bool { return !c.offRoot(r.Path) })
 	}
 	slices.SortFunc(running, func(a, b RunningExe) int { return a.PID - b.PID })
 	for _, r := range running {
@@ -211,6 +230,11 @@ func (c *collector) add(a report.Artifact) {
 	}
 	if _, ok := c.runningByPath[a.Path]; ok {
 		a.InUse = true
+	}
+	if c.in.RootFSOnly && c.offRoot(a.Path) {
+		a.Layer = report.LayerRuntime
+	} else if c.in.VolumesOnly {
+		return
 	}
 	c.out = append(c.out, a)
 }

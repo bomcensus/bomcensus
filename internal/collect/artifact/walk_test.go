@@ -172,6 +172,85 @@ func TestParseMountinfo(t *testing.T) {
 	}
 }
 
+func TestEnterMountRootFSOnly(t *testing.T) {
+	const host = `22 1 8:1 / / rw - ext4 /dev/sda1 rw
+23 22 0:60 / /var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/mem rw - tmpfs tmpfs rw
+24 22 0:61 / /var/lib/kubelet/pods/u1/volumes/kubernetes.io~configmap/cfg rw - tmpfs tmpfs rw
+25 22 8:2 / /var/lib/kubelet rw - xfs /dev/sdb1 rw
+`
+	const ctr = `40 39 0:70 / / rw - overlay overlay rw
+41 40 0:80 / /proc rw - proc proc rw
+42 40 8:1 / /host rw - ext4 /dev/sda1 rw
+43 40 8:1 /var/lib/kubelet/pods/u1/volumes/kubernetes.io~empty-dir/data /data rw - ext4 /dev/sda1 rw
+44 40 8:2 /pods/u1/volumes/kubernetes.io~empty-dir/cache /cache rw - xfs /dev/sdb1 rw
+45 40 0:60 / /mem rw - tmpfs tmpfs rw
+46 40 0:61 / /etc/cfg rw - tmpfs tmpfs rw
+47 40 8:5 / /pvc rw - ext4 /dev/sde1 rw
+48 40 0:90 / /given rw - ext4 /dev/sdf1 rw
+`
+	mounts := parseMountinfo(strings.NewReader(ctr))
+	mounts.markEmptyDirs(parseMountinfo(strings.NewReader(host)))
+	var found []string
+	for p := range mounts.emptyDirs {
+		found = append(found, p)
+	}
+	slices.Sort(found)
+	if !slices.Equal(found, []string{"/cache", "/data", "/mem"}) {
+		t.Fatalf("emptyDir mounts %v", found)
+	}
+	dirs := append(found, "/given")
+	for _, tc := range []struct {
+		dir       string
+		dev       uint64
+		all, root bool
+	}{
+		{"/usr", 70, true, true},
+		{"/proc", 80, false, false},
+		{"/host", 1, true, false},
+		{"/data", 1, false, true}, // emptyDir, also reachable through /host
+		{"/cache", 2, true, true}, // emptyDir in a kubelet directory of its own
+		{"/mem", 60, true, true},  // memory-backed emptyDir
+		{"/etc/cfg", 61, true, false},
+		{"/pvc", 5, true, false},
+		{"/given", 90, true, true},
+	} {
+		for _, rootOnly := range []bool{false, true} {
+			want := tc.all
+			if rootOnly {
+				want = tc.root
+			}
+			c := &collector{in: Inputs{RootFSOnly: rootOnly}, mounts: mounts, emptyDirs: dirs}
+			if got := c.enterMount(-1, tc.dir, tc.dev, 70); got != want {
+				t.Errorf("%s root fs only %v: enter = %v, want %v", tc.dir, rootOnly, got, want)
+			}
+		}
+	}
+	// Without a mount table, a change of device is a mount point.
+	c := &collector{in: Inputs{RootFSOnly: true}, emptyDirs: []string{"/given"}}
+	if c.enterMount(-1, "/x", 9, 70) || !c.enterMount(-1, "/usr", 70, 70) {
+		t.Error("statfs fallback with root fs only")
+	}
+
+	// Files off the root file system are the container's, not the image's.
+	for _, volumesOnly := range []bool{false, true} {
+		c := &collector{in: Inputs{RootFSOnly: true, VolumesOnly: volumesOnly}, mounts: mounts, runningByPath: map[string]int{}}
+		for _, p := range []string{"/usr/bin/a", "/data/b", "/pvc/c"} {
+			c.add(report.Artifact{Path: p})
+		}
+		var got []string
+		for _, a := range c.out {
+			got = append(got, a.Path+":"+a.Layer)
+		}
+		want := []string{"/usr/bin/a:", "/data/b:runtime", "/pvc/c:runtime"}
+		if volumesOnly {
+			want = want[1:]
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("volumes only %v: artifacts %v, want %v", volumesOnly, got, want)
+		}
+	}
+}
+
 func TestExcluded(t *testing.T) {
 	c := newCollector(testEnv("/"), Inputs{})
 	c.excludes = buildExcludes([]string{"/opt/skip/", "/home/*/cache"})

@@ -342,6 +342,21 @@ The pod reproduces the split of the systemd units (SECURITY.md §6.7):
 - On SELinux nodes set `nodeAgent.probe.seLinuxOptions.type=spc_t`; the default container type cannot read host files.
 - The ServiceAccount token is not mounted; nothing in the pod uses the Kubernetes API. NetworkPolicies do not apply to host-network pods.
 
+#### Pods seen by the node agent and the scanner
+
+A container that the kubelet created for a pod carries the pod's uid in its labels. When a scanner also syncs the cluster, that uid links the node's container to the pod and its workload asset. The scanner still collects the pod through exec; each source is used for what it sees best:
+
+- Findings belong to the workload only. The node lists the container, marked with its workload, and leaves it out of its own findings. Pods of excluded workloads, and pods of clusters that no scanner syncs, stay with the node.
+- Processes come from the node agent while its node reported within the last 2 hours, or while no exec collection stored processes of the pod container; from exec collections otherwise. Findings follow within one refresh when a node stops reporting. They are listed under the workload only (Processes and the asset pages), and a process shows the node it runs on. When a sync no longer finds a pod, the processes and ports that exec collections stored for it are removed.
+- Versions from version commands come from exec only: the node agent reads container roots from the node and extracts versions statically. Image content collected through exec replaces content that a node agent read, and an image known only from node agents is collected once through exec. In the runtime layer, a file that an exec collected after the container started is taken from the exec.
+- Listening ports (Processes, "listen 포트"): a socket in a pod's network is listed under the workload, with the node that saw it. Sockets in the node's network, including those of `hostNetwork` pods, stay with the node.
+- Go symbol checks of such a container are also asked of the node agent.
+- A container scan, by the node agent or by an exec collection, walks the root file system of the container (the image and its writable layer) and its `emptyDir` volumes. Other volumes are not walked: `hostPath` directories and the node root of the node agent, configMap and Secret volumes, persistent volumes of any kind, and docker volumes.
+- Files in `emptyDir` volumes, and running or open files of other volumes, belong to the container (its runtime layer), not to its image: image content is shared by every container of the same digest.
+- The node agent's collection raises the coverage of a pod container; it does not lower what exec collected.
+
+Links need a node agent and a scanner of this release, and one cluster sync after the upgrade.
+
 ### 3.8 Detector table
 
 The manager chart mounts the default known-software detector table from a ConfigMap (`<release>-detectors`, from the chart's `files/detectors.yaml`) and sets `BOMCENSUS_DETECTORS_FILE` to it. The chart's file is the table built into the probes of the same release. `detectors.existingConfigMap` uses a ConfigMap of your own with a `detectors.yaml` key instead; `detectors.enabled=false` leaves the default to the table built into the server. A default table with errors stops the server at start. A chart upgrade with a new table restarts the server pods (`checksum/detectors`).
@@ -703,6 +718,6 @@ Files that are only stored on a host, such as downloads in a home directory, are
 
 To inventory software that is installed but not running, add **detect directories** in the console (Settings, "감지 대상 디렉터리") and assign them to agents (agent page) and to scan targets (scan target form). Each assigned directory is walked recursively with the built-in exclusions (`/proc`, `/sys`, `/dev`, `/run`, container storage, pseudo and network file systems). A directory that does not exist on a host, or is a symbolic link, is skipped without reducing coverage. Changing the directories of an agent makes it collect its artifacts on its next poll.
 
-Container roots are image content and are always walked whole: containers seen by a host agent and containers collected through Kubernetes exec.
+Container roots are image content and are always walked whole: containers seen by a host agent and containers collected through Kubernetes exec. The walk stays on the root file system of the container and its `emptyDir` volumes, and does not enter other volumes; files of volumes are reported with the container, not with its image.
 
 When upgrading from a version that walked the whole file system, hosts have no detect directories at first. Their next collection only reports running software, and findings of files that are no longer reported are resolved.

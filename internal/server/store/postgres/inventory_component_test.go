@@ -266,6 +266,35 @@ func TestImageContentSharedByDigest(t *testing.T) {
 		t.Fatalf("image components: %+v", ic)
 	}
 
+	// Content from the host is not known to exec planning; content from
+	// inside a container replaces it and is not replaced by it.
+	known, err = db.KnownImageContent(ctx, []string{digest, "sha256:2222"})
+	ivMust(t, err)
+	if len(known) != 0 {
+		t.Fatalf("known from the host: %v", known)
+	}
+	// Partial exec content replaces full host content too: exec planning
+	// would otherwise collect the image on every sync.
+	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoveragePartial, Exec: true, Packages: ivPkgObs(musl)})
+	ivMust(t, err)
+	if !written {
+		t.Fatal("partial exec content did not replace host content")
+	}
+	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoverageFull, Packages: ivPkgObs(musl)})
+	ivMust(t, err)
+	if written {
+		t.Fatal("full host content replaced partial exec content")
+	}
+	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoverageFull, Exec: true, Packages: ivPkgObs(musl)})
+	ivMust(t, err)
+	if !written {
+		t.Fatal("full exec content did not replace partial exec content")
+	}
+	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoverageFull, Packages: ivPkgObs(musl, busybox)})
+	ivMust(t, err)
+	if written {
+		t.Fatal("host content replaced exec content")
+	}
 	known, err = db.KnownImageContent(ctx, []string{digest, "sha256:2222"})
 	ivMust(t, err)
 	if len(known) != 1 {

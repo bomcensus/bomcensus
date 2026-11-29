@@ -268,9 +268,13 @@ func CollectContainer(ctx context.Context, c *Client, t ExecTarget, d Deps) (*re
 	req.Policy.MaxRuntimeSeconds = int(d.MaxRuntime / time.Second)
 	req.Policy.MemoryLimitMB = d.MemoryLimitMB
 	req.Policy.ScanContainers = false
-	// The root of the container is image content: it is walked whole,
-	// whatever the walk paths configured for hosts are.
+	// The root file system of the container is image content: it is walked
+	// whole, whatever the walk paths configured for hosts are. Of its
+	// volumes, only emptyDir volumes are walked, as the container's runtime
+	// layer.
 	req.Policy.WalkPaths = []string{"/"}
+	req.Policy.RootFSOnly = true
+	req.Policy.EmptyDirs = ct.EmptyDirs
 	reqJSON, err := json.Marshal(req)
 	if err != nil {
 		return nil, finish(dto.CoverageFailed, "encode request"), fmt.Errorf("kube: encode request: %w", err)

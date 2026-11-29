@@ -266,7 +266,7 @@ func (r *runner) artifacts(owner *pkgdb.Index, running []artifact.RunningExe, op
 		return &report.ArtifactsSection{SectionMeta: r.skipped(false)}
 	}
 	in := artifact.Inputs{Running: running, OpenFiles: open.forRoot(r.env.Path("/")), WalkPaths: r.env.Policy.WalkPaths,
-		Detectors: r.detectors}
+		RootFSOnly: r.env.Policy.RootFSOnly, EmptyDirs: r.env.Policy.EmptyDirs, Detectors: r.detectors}
 	if owner != nil {
 		in.Owner = owner.Owner
 	}
