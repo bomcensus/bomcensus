@@ -198,6 +198,17 @@ func (t *mountTable) markEmptyDirs(host *mountTable) {
 	}
 }
 
+// deepest returns the point of the mount that holds the path p.
+func (t *mountTable) deepest(p string) string {
+	best := ""
+	for q := range t.byPoint {
+		if under(p, q) && len(q) > len(best) {
+			best = q
+		}
+	}
+	return best
+}
+
 func isEmptyDir(p string) bool {
 	return strings.Contains(p, "/volumes/kubernetes.io~empty-dir/")
 }
@@ -439,13 +450,13 @@ func (c *collector) walkDir(ctx context.Context, logical string, parentDev uint6
 
 // enterMount decides whether a directory that may be a mount point is
 // walked. Pseudo and remote file systems and duplicate bind mounts are not.
-// With Inputs.RootFSOnly, only emptyDir volumes are.
+// With Inputs.RootFSOnly, only Inputs.EmptyDirs are.
 func (c *collector) enterMount(fd int, logical string, dev, parentDev uint64) bool {
 	if c.mounts != nil {
 		if m, ok := c.mounts.byPoint[logical]; ok {
 			if c.in.RootFSOnly {
 				// A volume mounted twice is walked once (visitedDirs).
-				return c.emptyDir(logical) && !skipFSType(m.fsType)
+				return slices.Contains(c.emptyDirs, logical) && !skipFSType(m.fsType)
 			}
 			return !skipFSType(m.fsType) && !c.mounts.duplicates[logical]
 		}
@@ -453,7 +464,7 @@ func (c *collector) enterMount(fd int, logical string, dev, parentDev uint64) bo
 	if dev == parentDev {
 		return true
 	}
-	if c.in.RootFSOnly && !c.emptyDir(logical) {
+	if c.in.RootFSOnly && !slices.Contains(c.emptyDirs, logical) {
 		return false
 	}
 	var sfs syscall.Statfs_t
@@ -463,10 +474,30 @@ func (c *collector) enterMount(fd int, logical string, dev, parentDev uint64) bo
 	return !skippedFSMagic[int64(sfs.Type)]
 }
 
-// emptyDir reports whether the mount point logical is an emptyDir volume of
-// the inspected container.
-func (c *collector) emptyDir(logical string) bool {
-	return slices.Contains(c.emptyDirs, logical) || c.mounts != nil && c.mounts.emptyDirs[logical]
+// offRoot reports whether the logical path p is on a mount below the root
+// of the inspected file system.
+func (c *collector) offRoot(p string) bool {
+	if c.mounts != nil {
+		q := c.mounts.deepest(p)
+		return q != "" && q != "/"
+	}
+	return slices.ContainsFunc(c.emptyDirs, func(d string) bool { return under(p, d) })
+}
+
+// EmptyDirs returns the mount points of the emptyDir volumes of the
+// container root env.Root (/proc/<pid>/root), found from its mount table,
+// sorted; nil for other roots.
+func EmptyDirs(env *collect.Env) []string {
+	t := loadMounts(env)
+	if t == nil {
+		return nil
+	}
+	var out []string
+	for p := range t.emptyDirs {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // errnoText is the error without the path of a *fs.PathError.

@@ -476,7 +476,8 @@ type Policy struct {
 	// RootFSOnly keeps the walk on the root file system and the mount
 	// points of EmptyDirs: no other mount point below "/" is entered. It is
 	// set for a collection inside a container, whose other mounts are
-	// persistent volumes, configuration and node directories. Older probes
+	// persistent volumes, configuration and node directories. Files off the
+	// root file system are reported in the runtime layer. Older probes
 	// ignore it.
 	RootFSOnly bool `json:"root_fs_only,omitempty"`
 	// EmptyDirs are the mount points of the emptyDir volumes of the

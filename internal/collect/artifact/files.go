@@ -395,6 +395,9 @@ func (c *collector) inspectOpenJars(ctx context.Context) {
 	}
 	slices.Sort(paths)
 	for _, p := range paths {
+		if c.in.VolumesOnly && !c.offRoot(p) {
+			continue
+		}
 		for _, ref := range c.in.OpenFiles[p] {
 			if ctx.Err() != nil {
 				return

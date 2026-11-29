@@ -297,6 +297,10 @@ func (r *runner) scanContainers(sec *report.ContainersSection, running []artifac
 			cov = report.CoveragePartial
 			reasons = append(reasons, fmt.Sprintf("writable layer not found; only the image content read through container %s is covered", shortID(img.scope.FromContainer)))
 		}
+		if volCov, volReason := r.scanVolumes(ctx, ct, root, running, open, img); volCov != report.CoverageFull && cov != report.CoverageNone {
+			cov = worse(cov, report.CoveragePartial)
+			reasons = append(reasons, "volumes: "+volReason)
+		}
 		if ctx.Err() != nil && r.ctx.Err() == nil {
 			cov = worse(cov, report.CoveragePartial)
 			reasons = append(reasons, fmt.Sprintf("scan stopped after %s", perContainer))
@@ -330,11 +334,12 @@ func (r *runner) scanImage(ctx context.Context, ct *report.Container, root strin
 	pkgs, ix := pkgdb.Collect(ctx, env)
 	img.owner = ix
 	// The root file system of the container is image content: it is walked
-	// whole whatever the walk paths of the host are. Of its volumes, only
-	// emptyDir volumes are walked.
+	// whole whatever the walk paths of the host are, without its volumes.
 	in := artifact.Inputs{Owner: ix.Owner, Running: running, OpenFiles: open.forRoot(root), WalkPaths: []string{"/"},
 		RootFSOnly: true, Detectors: r.detectors}
 	arts := artifact.Collect(ctx, env, in)
+	// Running or open files of volumes belong to the container (scanVolumes).
+	arts.Artifacts = slices.DeleteFunc(arts.Artifacts, func(a report.Artifact) bool { return a.Layer == report.LayerRuntime })
 
 	img.coverage = report.CoverageFull
 	var reasons []string
@@ -394,6 +399,23 @@ func (r *runner) scanUpper(ctx context.Context, ct *report.Container, root strin
 		sec.Artifacts[i].Layer = report.LayerRuntime
 	}
 	ct.RuntimeArtifacts = sec.Artifacts
+	return sec.Coverage, sec.Reason
+}
+
+// scanVolumes adds to the runtime artifacts of a container the files off its
+// root file system: those of its emptyDir volumes, and running or open
+// files of its other volumes. They belong to the container, not to its
+// image. root is the container root as the probe opens it.
+func (r *runner) scanVolumes(ctx context.Context, ct *report.Container, root string, running []artifact.RunningExe, open openFileIndex, img *imageScan) (report.Coverage, string) {
+	env := r.env.WithRoot(root)
+	dirs := artifact.EmptyDirs(env)
+	in := artifact.Inputs{Running: running, OpenFiles: open.forRoot(root), WalkPaths: dirs, RootFSOnly: true,
+		EmptyDirs: dirs, VolumesOnly: true, Detectors: r.detectors}
+	if img != nil && img.owner != nil {
+		in.Owner = img.owner.Owner
+	}
+	sec := artifact.Collect(ctx, env, in)
+	ct.RuntimeArtifacts = append(ct.RuntimeArtifacts, sec.Artifacts...)
 	return sec.Coverage, sec.Reason
 }
 

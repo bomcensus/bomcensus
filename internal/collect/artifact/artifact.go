@@ -53,14 +53,18 @@ type Inputs struct {
 	// only Running and OpenFiles are inspected.
 	WalkPaths []string
 	// RootFSOnly keeps the walk on the file system of the inspected root
-	// and its emptyDir volumes: no other mount point below it is entered. A
-	// container root is walked so: its other mounts are persistent volumes,
-	// configuration and node directories, not software of the container.
+	// and the mount points of EmptyDirs: no other mount point below it is
+	// entered. A container root is walked so: its other mounts are
+	// persistent volumes, configuration and node directories. Files off the
+	// root file system (in EmptyDirs, or running or open files of other
+	// mounts) are not image content: their Layer is LayerRuntime.
 	RootFSOnly bool
 	// EmptyDirs are the mount points of the emptyDir volumes of the
-	// container, for RootFSOnly. Those of a container root under
-	// /proc/<pid>/root are found from its mount table.
+	// container, for RootFSOnly; see also EmptyDirs.
 	EmptyDirs []string
+	// VolumesOnly, with RootFSOnly, reports only files off the root file
+	// system.
+	VolumesOnly bool
 	// Detectors replaces the built-in table (Detectors) when not nil; see
 	// Load.
 	Detectors []*Detector
@@ -179,6 +183,9 @@ func (c *collector) run(ctx context.Context) *report.ArtifactsSection {
 	for i := range running {
 		running[i].Path = trimDeleted(running[i].Path)
 	}
+	if c.in.VolumesOnly {
+		running = slices.DeleteFunc(running, func(r RunningExe) bool { return !c.offRoot(r.Path) })
+	}
 	slices.SortFunc(running, func(a, b RunningExe) int { return a.PID - b.PID })
 	for _, r := range running {
 		if r.State == report.ExeNormal && r.Path != "" {
@@ -223,6 +230,11 @@ func (c *collector) add(a report.Artifact) {
 	}
 	if _, ok := c.runningByPath[a.Path]; ok {
 		a.InUse = true
+	}
+	if c.in.RootFSOnly && c.offRoot(a.Path) {
+		a.Layer = report.LayerRuntime
+	} else if c.in.VolumesOnly {
+		return
 	}
 	c.out = append(c.out, a)
 }

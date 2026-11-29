@@ -190,6 +190,15 @@ func TestEnterMountRootFSOnly(t *testing.T) {
 `
 	mounts := parseMountinfo(strings.NewReader(ctr))
 	mounts.markEmptyDirs(parseMountinfo(strings.NewReader(host)))
+	var found []string
+	for p := range mounts.emptyDirs {
+		found = append(found, p)
+	}
+	slices.Sort(found)
+	if !slices.Equal(found, []string{"/cache", "/data", "/mem"}) {
+		t.Fatalf("emptyDir mounts %v", found)
+	}
+	dirs := append(found, "/given")
 	for _, tc := range []struct {
 		dir       string
 		dev       uint64
@@ -203,14 +212,14 @@ func TestEnterMountRootFSOnly(t *testing.T) {
 		{"/mem", 60, true, true},  // memory-backed emptyDir
 		{"/etc/cfg", 61, true, false},
 		{"/pvc", 5, true, false},
-		{"/given", 90, true, true}, // Inputs.EmptyDirs
+		{"/given", 90, true, true},
 	} {
 		for _, rootOnly := range []bool{false, true} {
 			want := tc.all
 			if rootOnly {
 				want = tc.root
 			}
-			c := &collector{in: Inputs{RootFSOnly: rootOnly}, mounts: mounts, emptyDirs: []string{"/given"}}
+			c := &collector{in: Inputs{RootFSOnly: rootOnly}, mounts: mounts, emptyDirs: dirs}
 			if got := c.enterMount(-1, tc.dir, tc.dev, 70); got != want {
 				t.Errorf("%s root fs only %v: enter = %v, want %v", tc.dir, rootOnly, got, want)
 			}
@@ -220,6 +229,25 @@ func TestEnterMountRootFSOnly(t *testing.T) {
 	c := &collector{in: Inputs{RootFSOnly: true}, emptyDirs: []string{"/given"}}
 	if c.enterMount(-1, "/x", 9, 70) || !c.enterMount(-1, "/usr", 70, 70) {
 		t.Error("statfs fallback with root fs only")
+	}
+
+	// Files off the root file system are the container's, not the image's.
+	for _, volumesOnly := range []bool{false, true} {
+		c := &collector{in: Inputs{RootFSOnly: true, VolumesOnly: volumesOnly}, mounts: mounts, runningByPath: map[string]int{}}
+		for _, p := range []string{"/usr/bin/a", "/data/b", "/pvc/c"} {
+			c.add(report.Artifact{Path: p})
+		}
+		var got []string
+		for _, a := range c.out {
+			got = append(got, a.Path+":"+a.Layer)
+		}
+		want := []string{"/usr/bin/a:", "/data/b:runtime", "/pvc/c:runtime"}
+		if volumesOnly {
+			want = want[1:]
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("volumes only %v: artifacts %v, want %v", volumesOnly, got, want)
+		}
 	}
 }
 

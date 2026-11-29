@@ -140,8 +140,8 @@ cluster_up() {
 # The workload runs before the node agents start, so that their first
 # collection sees it. Its image is pulled from the registry: an imported
 # image has another digest on the node than in the pod status. An init
-# container copies the image's binaries into an emptyDir volume, which is
-# read with the image.
+# container copies the image's binaries into an emptyDir volume: they are
+# the container's, not the image's.
 deploy_app() {
 	log "deploying the test workload"
 	$KUBECTL create namespace "$APP_NS"
@@ -276,13 +276,14 @@ workload_id() {
 	WORKLOAD=$(api GET "/assets?kind=workload&clusterId=$CLUSTER_ID&limit=10" | jq -er '.items[0].id') && [ -n "$WORKLOAD" ]
 }
 
-# linked_host: the host asset that runs the pod, and the name of its
-# container, linked to the workload.
+# linked_host: the host asset that runs the pod, and the name of its app
+# container (namespace/pod/container, not the init container), linked to
+# the workload.
 linked_host() {
 	local id link
 	for id in $(api GET '/assets?kind=host&limit=10' | jq -r '.items[].id'); do
-		link=$(api GET "/assets/$id" | jq -r --arg w "$WORKLOAD" \
-			'[.containers[]? | select(.workload.assetId == $w)][0] // empty | .name')
+		link=$(api GET "/assets/$id" | jq -r --arg w "$WORKLOAD" --arg c "/$APP_CONTAINER" \
+			'[.containers[]? | select(.workload.assetId == $w and (.name | endswith($c)))][0] // empty | .name')
 		if [ -n "$link" ]; then
 			HOST=$id HOST_CONTAINER=$link
 			HOST_NAME=$(api GET "/assets/$id" | jq -r .name)
@@ -370,9 +371,18 @@ check() {
 		JOIN asset_containers ct ON ct.image_digest = ic.digest AND ct.name LIKE 'bomcensus/%-node-agent-%/agent'
 		WHERE EXISTS (SELECT 1 FROM unnest(ic.locations) l WHERE l LIKE '/host/%')")
 	[ "$leaked" = 0 ] || fail "the node agent image has $leaked components under /host"
-	[ "$(psql_q "SELECT count(*) FROM image_components ic
-		WHERE ic.digest = '$DIGEST' AND EXISTS (SELECT 1 FROM unnest(ic.locations) l WHERE l LIKE '/volume/%')")" != 0 ] ||
-		fail "the content of $DIGEST has nothing of the pod's emptyDir volume"
+	leaked=$(psql_q "SELECT count(*) FROM image_components ic
+		WHERE ic.digest = '$DIGEST' AND EXISTS (SELECT 1 FROM unnest(ic.locations) l WHERE l LIKE '/volume/%')")
+	[ "$leaked" = 0 ] || fail "the image $DIGEST has $leaked components of the pod's emptyDir volume"
+	local asset container
+	for asset in "$WORKLOAD/$APP_CONTAINER" "$HOST/$HOST_CONTAINER"; do
+		container=${asset#*/}
+		asset=${asset%%/*}
+		[ "$(psql_q "SELECT count(*) FROM asset_components ac
+			WHERE ac.asset_id = '$asset' AND ac.container = '$container' AND ac.layer = 'runtime'
+				AND ac.removed_at IS NULL AND EXISTS (SELECT 1 FROM unnest(ac.locations) l WHERE l LIKE '/volume/%')")" != 0 ] ||
+			fail "the runtime layer of $container on $asset has nothing of the pod's emptyDir volume"
+	done
 }
 
 # pod_pruned: no process of GONE_POD is stored; otherwise it asks for

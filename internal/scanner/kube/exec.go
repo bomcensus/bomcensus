@@ -270,7 +270,8 @@ func CollectContainer(ctx context.Context, c *Client, t ExecTarget, d Deps) (*re
 	req.Policy.ScanContainers = false
 	// The root file system of the container is image content: it is walked
 	// whole, whatever the walk paths configured for hosts are. Of its
-	// volumes, only emptyDir volumes are walked.
+	// volumes, only emptyDir volumes are walked, as the container's runtime
+	// layer.
 	req.Policy.WalkPaths = []string{"/"}
 	req.Policy.RootFSOnly = true
 	req.Policy.EmptyDirs = ct.EmptyDirs
