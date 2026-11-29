@@ -406,10 +406,11 @@ func (d *DB) PutImageContent(ctx context.Context, c store.ImageContent) (bool, e
 		if err != nil {
 			return ivErr(op, err)
 		}
-		// Content from inside a container is not replaced by content read
-		// from the host, or exec planning would collect the image again.
+		// Content from inside a container replaces content read from the
+		// host, whatever their coverage, and is not replaced by it: exec
+		// planning collects an image until it has exec content.
 		upgrade := stored != store.CoverageFull && coverage == store.CoverageFull && (c.Exec || !storedExec)
-		execUpgrade := !storedExec && c.Exec && (stored != store.CoverageFull || coverage == store.CoverageFull)
+		execUpgrade := !storedExec && c.Exec
 		if known != nil && !upgrade && !execUpgrade {
 			return nil
 		}

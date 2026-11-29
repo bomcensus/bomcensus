@@ -273,15 +273,22 @@ func TestImageContentSharedByDigest(t *testing.T) {
 	if len(known) != 0 {
 		t.Fatalf("known from the host: %v", known)
 	}
+	// Partial exec content replaces full host content too: exec planning
+	// would otherwise collect the image on every sync.
 	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoveragePartial, Exec: true, Packages: ivPkgObs(musl)})
 	ivMust(t, err)
+	if !written {
+		t.Fatal("partial exec content did not replace host content")
+	}
+	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoverageFull, Packages: ivPkgObs(musl)})
+	ivMust(t, err)
 	if written {
-		t.Fatal("partial exec content replaced full content")
+		t.Fatal("full host content replaced partial exec content")
 	}
 	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoverageFull, Exec: true, Packages: ivPkgObs(musl)})
 	ivMust(t, err)
 	if !written {
-		t.Fatal("exec content not written")
+		t.Fatal("full exec content did not replace partial exec content")
 	}
 	written, err = db.PutImageContent(ctx, store.ImageContent{Digest: digest, Coverage: store.CoverageFull, Packages: ivPkgObs(musl, busybox)})
 	ivMust(t, err)
