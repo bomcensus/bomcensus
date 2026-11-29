@@ -77,11 +77,12 @@ func (d *DB) pdContainerWorkloads(ctx context.Context, op, hostID string, cs []s
 }
 
 // pdNodeContainers returns the host containers of a workload's pods. A
-// host that reported after freshSince is fresh.
+// host that reported after freshSince is fresh; see
+// FindingNodeContainer.Used.
 func (d *DB) pdNodeContainers(ctx context.Context, workloadID string, freshSince time.Time) ([]store.FindingNodeContainer, error) {
 	rows, err := d.q.Query(ctx, `
 		SELECT DISTINCT l.container, l.pod, l.host_id::text, l.host_name, l.host_container, l.runtime_id,
-			l.host_seen >= $2
+			l.host_seen >= $2, l.host_seen >= $2 OR NOT `+pdExecProcesses("l")+`
 		FROM `+pdLinks+` l WHERE l.workload_id = $1
 		ORDER BY l.container, l.pod, l.host_id::text, l.host_container`, workloadID, freshSince)
 	if err != nil {
@@ -91,12 +92,25 @@ func (d *DB) pdNodeContainers(ctx context.Context, workloadID string, freshSince
 	var out []store.FindingNodeContainer
 	for rows.Next() {
 		var n store.FindingNodeContainer
-		if err := rows.Scan(&n.Container, &n.Pod, &n.HostID, &n.HostName, &n.HostContainer, &n.RuntimeID, &n.Fresh); err != nil {
+		if err := rows.Scan(&n.Container, &n.Pod, &n.HostID, &n.HostName, &n.HostContainer, &n.RuntimeID, &n.Fresh, &n.Used); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// pdExecProcesses tells whether exec collections stored processes of the
+// pod container of the pdLinks row t.
+func pdExecProcesses(t string) string {
+	return `EXISTS (SELECT 1 FROM processes ep WHERE ep.asset_id = ` + t + `.workload_id AND ep.pod = ` + t + `.pod
+		AND ep.container = ` + t + `.container)`
+}
+
+// pdNodeUsed tells whether the workload takes what the host saw of the pod
+// container of the pdLinks row t; fresh is the oldest fresh host_seen.
+func pdNodeUsed(t, fresh string) string {
+	return `(` + t + `.host_seen >= ` + fresh + ` OR NOT ` + pdExecProcesses(t) + `)`
 }
 
 // pdTouchHostLinks marks the findings of the workloads linked to a host's
@@ -142,7 +156,7 @@ func (d *DB) pdTouchClusterLinks(ctx context.Context, clusterID string) error {
 
 // fiNodes reads the node containers of fiPodLinks ($3).
 const fiNodes = `jsonb_to_recordset($3::jsonb) AS n(host_id uuid, host_container text, container text, pod text,
-	host_name text, fresh boolean)`
+	host_name text, used boolean)`
 
 // fiPods is what FindingInputs needs of the pod links of an asset.
 type fiPods struct {
@@ -150,9 +164,9 @@ type fiPods struct {
 	excluded []string
 	// nodes is the JSON of the workload's node containers (fiNodes).
 	nodes string
-	// hosts and freshHosts are the hosts of the node containers, and those
-	// among them that reported recently.
-	hosts, freshHosts []string
+	// hosts and usedHosts are the hosts of the node containers, and those
+	// among them whose processes the workload takes.
+	hosts, usedHosts []string
 }
 
 // fiPodLinks reads the pod links of an asset and sets in.NodeContainers.
@@ -177,19 +191,19 @@ func (d *DB) fiPodLinks(ctx context.Context, assetID string, in *store.FindingIn
 		Container     string `json:"container"`
 		Pod           string `json:"pod"`
 		HostName      string `json:"host_name"`
-		Fresh         bool   `json:"fresh"`
+		Used          bool   `json:"used"`
 	}
 	rows := make([]row, 0, len(in.NodeContainers))
-	seen, fresh := map[string]bool{}, map[string]bool{}
+	seen, used := map[string]bool{}, map[string]bool{}
 	for _, n := range in.NodeContainers {
-		rows = append(rows, row{n.HostID, n.HostContainer, n.Container, n.Pod, n.HostName, n.Fresh})
+		rows = append(rows, row{n.HostID, n.HostContainer, n.Container, n.Pod, n.HostName, n.Used})
 		if !seen[n.HostID] {
 			seen[n.HostID] = true
 			out.hosts = append(out.hosts, n.HostID)
 		}
-		if n.Fresh && !fresh[n.HostID] {
-			fresh[n.HostID] = true
-			out.freshHosts = append(out.freshHosts, n.HostID)
+		if n.Used && !used[n.HostID] {
+			used[n.HostID] = true
+			out.usedHosts = append(out.usedHosts, n.HostID)
 		}
 	}
 	out.nodes, err = ivJSON(rows)
@@ -197,14 +211,14 @@ func (d *DB) fiPodLinks(ctx context.Context, assetID string, in *store.FindingIn
 }
 
 // fiNodeProcessCoverage sets the process coverage of the workload
-// containers that node agents saw recently: the least coverage of the
-// processes sections of those hosts.
+// containers whose processes come from node agents: the least coverage of
+// the processes sections of those hosts.
 func (d *DB) fiNodeProcessCoverage(ctx context.Context, in *store.FindingInputs, pods fiPods) error {
-	if len(pods.freshHosts) == 0 {
+	if len(pods.usedHosts) == 0 {
 		return nil
 	}
 	rows, err := d.q.Query(ctx, `SELECT asset_id::text, coverage FROM asset_sections
-		WHERE asset_id = ANY($1::uuid[]) AND container = '' AND section = 'processes'`, pods.freshHosts)
+		WHERE asset_id = ANY($1::uuid[]) AND container = '' AND section = 'processes'`, pods.usedHosts)
 	if err != nil {
 		return err
 	}
@@ -222,14 +236,13 @@ func (d *DB) fiNodeProcessCoverage(ctx context.Context, in *store.FindingInputs,
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rank := map[store.Coverage]int{store.CoverageFull: 2, store.CoveragePartial: 1}
 	cov := map[string]store.Coverage{}
 	for _, n := range in.NodeContainers {
-		if !n.Fresh {
+		c, ok := byHost[n.HostID]
+		if !n.Used || !ok {
 			continue
 		}
-		c := byHost[n.HostID]
-		if old, ok := cov[n.Container]; !ok || rank[c] < rank[old] {
+		if old, ok := cov[n.Container]; !ok || store.CoverageRank(c) < store.CoverageRank(old) {
 			cov[n.Container] = c
 		}
 	}

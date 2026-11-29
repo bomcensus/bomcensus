@@ -110,9 +110,12 @@ type FindingNodeContainer struct {
 	// HostContainer and RuntimeID name it on the host.
 	HostContainer string
 	RuntimeID     string
-	// Fresh is set when the host reported within NodeEvidenceMaxAge; only
-	// then do its processes count.
+	// Fresh is set when the host reported within NodeEvidenceMaxAge.
 	Fresh bool
+	// Used is set when the workload takes the processes the host saw of
+	// the container: the host is fresh, or no exec collection stored
+	// processes of the pod container.
+	Used bool
 }
 
 // SymbolKey is the key of FindingInputs.Symbols.

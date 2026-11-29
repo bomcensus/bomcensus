@@ -26,16 +26,25 @@ func (d *DB) DirtyFindingAssets(ctx context.Context, limit int) ([]string, error
 	if err := requireAll(ctx, "dirty finding assets"); err != nil {
 		return nil, err
 	}
+	// A workload is also out of date when a host linked to it stopped being
+	// fresh after its findings were computed (FindingNodeContainer.Used).
+	maxAge := store.NodeEvidenceMaxAge
 	rows, err := d.q.Query(ctx, `
-		SELECT a.id::text FROM assets a
-		LEFT JOIN asset_findings_state s ON s.asset_id = a.id
-		WHERE (s.asset_id IS NULL AND (a.gone_at IS NULL
-				OR EXISTS (SELECT 1 FROM findings f WHERE f.asset_id = a.id AND f.resolved_at IS NULL)))
-			OR s.seen_at IS DISTINCT FROM a.last_seen
-			OR s.gone IS DISTINCT FROM (a.gone_at IS NOT NULL)
-			OR s.vulns_seen IS DISTINCT FROM s.vulns_version
-		ORDER BY s.refreshed_at NULLS FIRST, a.id
-		LIMIT $1`, limit)
+		SELECT d.id::text FROM (
+			SELECT a.id, s.refreshed_at FROM assets a
+			LEFT JOIN asset_findings_state s ON s.asset_id = a.id
+			WHERE (s.asset_id IS NULL AND (a.gone_at IS NULL
+					OR EXISTS (SELECT 1 FROM findings f WHERE f.asset_id = a.id AND f.resolved_at IS NULL)))
+				OR s.seen_at IS DISTINCT FROM a.last_seen
+				OR s.gone IS DISTINCT FROM (a.gone_at IS NOT NULL)
+				OR s.vulns_seen IS DISTINCT FROM s.vulns_version
+			UNION
+			SELECT s.asset_id, s.refreshed_at FROM `+pdLinks+` lk
+			JOIN asset_findings_state s ON s.asset_id = lk.workload_id
+			WHERE lk.host_seen < $2 AND lk.host_seen + make_interval(secs => $3) > s.refreshed_at
+		) d
+		ORDER BY d.refreshed_at NULLS FIRST, d.id
+		LIMIT $1`, limit, mgNow().Add(-maxAge), maxAge.Seconds())
 	if err != nil {
 		return nil, mgErr("dirty finding assets", err)
 	}
@@ -208,11 +217,11 @@ func (d *DB) findingInputs(ctx context.Context, assetID string) (store.FindingIn
 
 	// Processes with their non-loopback listening sockets. A pod container
 	// that a node agent saw recently takes the processes it saw, not those
-	// of exec collections.
+	// of exec collections; so does one without exec processes.
 	ports := map[string][]string{}
 	rows, err = d.q.Query(ctx, `
 		SELECT process_id::text, proto, address, port FROM listen_ports
-		WHERE asset_id = ANY($1::uuid[]) AND process_id IS NOT NULL`, append([]string{assetID}, pods.freshHosts...))
+		WHERE asset_id = ANY($1::uuid[]) AND process_id IS NOT NULL`, append([]string{assetID}, pods.usedHosts...))
 	if err != nil {
 		return in, mgErr("finding inputs", err)
 	}
@@ -233,7 +242,7 @@ func (d *DB) findingInputs(ctx context.Context, assetID string) (store.FindingIn
 		return in, mgErr("finding inputs", err)
 	}
 	rows, err = d.q.Query(ctx, `
-		WITH n AS (SELECT * FROM `+fiNodes+` WHERE n.fresh)
+		WITH n AS (SELECT * FROM `+fiNodes+` WHERE n.used)
 		SELECT id::text, pod, container, '' AS node, pid, exe, sha256, coalesce(component_id::text, ''), packages,
 			libs::text
 		FROM processes p

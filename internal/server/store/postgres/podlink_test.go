@@ -216,6 +216,25 @@ func TestPodLinks(t *testing.T) {
 	if got := ports(host); !slices.Equal(got, []string{"/" + podCtr + " 10256 600 ", "/standalone 80 500 "}) {
 		t.Fatalf("stale host: host ports %q", got)
 	}
+	// Without exec processes, the workload keeps what the stale host saw.
+	_, err = db.ReplaceProcesses(ctx, store.ProcessScope{AssetID: wl, Pod: "web-abc", Container: "nginx"},
+		store.ProcessSnapshot{At: ivT0.Add(time.Second)})
+	ivMust(t, err)
+	in, err = db.FindingInputs(ctx, wl)
+	ivMust(t, err)
+	if len(in.Processes) != 2 || in.Processes[1].PID != 70242 || in.Processes[1].Node != "worker-1" ||
+		in.NodeContainers[0].Fresh || !in.NodeContainers[0].Used || in.ProcessCoverage["nginx"] != store.CoverageFull {
+		t.Fatalf("stale host without exec: processes %+v nodes %+v coverage %v", in.Processes, in.NodeContainers, in.ProcessCoverage)
+	}
+	if got := procs(wl); !slices.Equal(got, []string{"web-abc/nginx 600 worker-1", "web-abc/nginx 70242 worker-1"}) {
+		t.Fatalf("stale host without exec: workload processes %q", got)
+	}
+	if got := ports(wl); !slices.Equal(got, []string{"web-abc/nginx 8080 70242 worker-1"}) {
+		t.Fatalf("stale host without exec: workload ports %q", got)
+	}
+	if got := procs(host); !slices.Equal(got, []string{"/standalone 500 "}) {
+		t.Fatalf("stale host without exec: host processes %q", got)
+	}
 
 	// An exec into the workload container after the node container started
 	// collected the same file: its version (from the version command)
@@ -266,8 +285,23 @@ func TestPodLinks(t *testing.T) {
 		_, err = db.ApplyFindings(ctx, id, nil, in.Stamp)
 		ivMust(t, err)
 	}
-	ivMust(t, db.TouchPodLinks(ctx, host))
 	dirty, err := db.DirtyFindingAssets(ctx, 10)
+	ivMust(t, err)
+	if len(dirty) != 0 {
+		t.Fatalf("dirty after refresh %v", dirty)
+	}
+	// Findings computed before the host went stale are out of date.
+	_, err = db.q.Exec(ctx, `UPDATE asset_findings_state SET refreshed_at = $2 WHERE asset_id = $1`, wl, time.Now().Add(-4*time.Hour))
+	ivMust(t, err)
+	if dirty, _ := db.DirtyFindingAssets(ctx, 10); !slices.Equal(dirty, []string{wl}) {
+		t.Fatalf("dirty after the host went stale %v", dirty)
+	}
+	in, err = db.FindingInputs(ctx, wl)
+	ivMust(t, err)
+	_, err = db.ApplyFindings(ctx, wl, nil, in.Stamp)
+	ivMust(t, err)
+	ivMust(t, db.TouchPodLinks(ctx, host))
+	dirty, err = db.DirtyFindingAssets(ctx, 10)
 	ivMust(t, err)
 	if !slices.Contains(dirty, wl) || slices.Contains(dirty, host) {
 		t.Fatalf("dirty after host report %v", dirty)

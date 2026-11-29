@@ -291,24 +291,35 @@ func ivExecShown(t, fresh string) string {
 // ivOwnedProcesses lists the processes under the asset they belong to, as
 // the findings do: the processes of a host container linked to a pod go to
 // the pod's workload, with the host as node, while the host reported since
-// fresh; after that the exec collections stand for the container. narrow
-// is an extra condition on processes p.
+// fresh or when no exec collection stored processes of the pod container;
+// otherwise the exec collections stand for the container. narrow is an
+// extra condition on processes p.
 func ivOwnedProcesses(fresh, narrow string) string {
 	return `(SELECT p.id, coalesce(k.workload_id, p.asset_id) AS asset_id, coalesce(k.pod, p.pod) AS pod,
 			coalesce(k.container, p.container) AS container, coalesce(k.host_name, '') AS node,
 			p.pid, p.ppid, p.user_name, p.uid, p.exe, p.exe_source, p.exe_state, p.sha256, p.cmdline, p.started_at,
 			p.libs, p.needs_restart, p.suspicious, p.component_id, p.first_seen, p.last_seen
 		FROM processes p
-		LEFT JOIN LATERAL ` + ivNodeLink("p", "true") + ` k ON true
-		WHERE ` + ivExecShown("p", fresh) + ` AND (k.workload_id IS NULL OR k.host_seen >= ` + fresh + `)` + narrow + `)`
+		LEFT JOIN LATERAL ` + ivNodeLink("p", "p.container <> ''", fresh) + ` k ON true
+		WHERE ` + ivExecShown("p", fresh) + ` AND (k.workload_id IS NULL OR k.used)` + narrow + `)`
 }
 
 // ivNodeLink is the pod link of the host container of a row t of processes
-// or listen_ports, if cond holds.
-func ivNodeLink(t, cond string) string {
-	return `(SELECT lk.workload_id, lk.pod, lk.container, lk.host_name, lk.host_seen FROM ` + pdLinks + ` lk
+// or listen_ports, if cond holds, with whether the workload takes the row
+// (pdNodeUsed).
+func ivNodeLink(t, cond, fresh string) string {
+	return `(SELECT lk.workload_id, lk.pod, lk.container, lk.host_name, ` + pdNodeUsed("lk", fresh) + ` AS used
+			FROM ` + pdLinks + ` lk
 			WHERE ` + cond + ` AND lk.host_id = ` + t + `.asset_id AND lk.host_container = ` + t + `.container
 			ORDER BY lk.workload_id LIMIT 1)`
+}
+
+// ivLinkedNarrow is the condition on the asset_id of rows t that keeps the
+// rows of asset a and of the hosts linked to it, read through the index
+// before ownership is worked out.
+func ivLinkedNarrow(t, a string) string {
+	return ` AND (` + t + `.asset_id = ` + a + ` OR ` + t + `.asset_id IN (SELECT lk.host_id FROM ` + pdLinks + ` lk
+			WHERE lk.workload_id = ` + a + `))`
 }
 
 // ListProcesses implements store.InventoryQuery.
@@ -339,11 +350,7 @@ func (d *DB) ListProcesses(ctx context.Context, f store.ProcessFilter, p store.P
 		if !ivValidID(f.AssetID) {
 			return nil, 0, nil
 		}
-		// The rows of the asset and of the hosts linked to it, read
-		// through the index before ownership is worked out.
-		a := q.arg(f.AssetID)
-		narrow = ` AND (p.asset_id = ` + a + ` OR p.asset_id IN (SELECT lk.host_id FROM ` + pdLinks + ` lk
-			WHERE lk.workload_id = ` + a + `))`
+		narrow = ivLinkedNarrow("p", q.arg(f.AssetID))
 		q.where("p.asset_id = %s", f.AssetID)
 	}
 	if f.ID != "" {
@@ -426,10 +433,12 @@ func (d *DB) ListListenPorts(ctx context.Context, f store.ListenPortFilter, p st
 	}
 	q.and(sc.col("a.scope_id"))
 	q.where("a.gone_at IS NULL")
+	narrow := ""
 	if f.AssetID != "" {
 		if !ivValidID(f.AssetID) {
 			return nil, 0, nil
 		}
+		narrow = ivLinkedNarrow("l", q.arg(f.AssetID))
 		q.where("l.asset_id = %s", f.AssetID)
 	}
 	if f.Proto != "" {
@@ -450,8 +459,8 @@ func (d *DB) ListListenPorts(ctx context.Context, f store.ListenPortFilter, p st
 			coalesce(k.workload_id, l.asset_id) AS asset_id, coalesce(k.pod, l.pod) AS pod,
 			coalesce(k.container, l.container) AS container, coalesce(k.host_name, '') AS node
 		FROM listen_ports l
-		LEFT JOIN LATERAL ` + ivNodeLink("l", "l.other_netns") + ` k ON true
-		WHERE ` + ivExecShown("l", fresh) + ` AND (k.workload_id IS NULL OR k.host_seen >= ` + fresh + `))`
+		LEFT JOIN LATERAL ` + ivNodeLink("l", "l.other_netns", fresh) + ` k ON true
+		WHERE ` + ivExecShown("l", fresh) + ` AND (k.workload_id IS NULL OR k.used)` + narrow + `)`
 	from := `FROM ` + owned + ` l JOIN assets a ON a.id = l.asset_id
 		LEFT JOIN k8s_clusters k ON k.id = a.cluster_id
 		LEFT JOIN processes p ON p.id = l.process_id
