@@ -87,8 +87,9 @@ func (c *SymbolChecker) Run(ctx context.Context) error {
 		return fmt.Errorf("vulnsvc: go symbol assets: %w", err)
 	}
 	asked := 0
+	run := newSymbolRun()
 	for _, id := range ids {
-		n, err := c.check(ctx, id, now)
+		n, err := c.check(ctx, run, id, now)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -103,8 +104,25 @@ func (c *SymbolChecker) Run(ctx context.Context) error {
 	return nil
 }
 
+// symbolRun is what one Run has done so far.
+type symbolRun struct {
+	// asked are the hosts whose agent query was put in this run. The query
+	// holds the host's own needs; later needs of workloads join it.
+	asked map[string]bool
+	// assets caches the hosts read for the workloads of their pods.
+	assets map[string]store.AssetDetail
+}
+
+func newSymbolRun() *symbolRun {
+	return &symbolRun{asked: map[string]bool{}, assets: map[string]store.AssetDetail{}}
+}
+
 // check creates the queries of one asset and returns how many.
-func (c *SymbolChecker) check(ctx context.Context, assetID string, now time.Time) (int, error) {
+func (c *SymbolChecker) check(ctx context.Context, run *symbolRun, assetID string, now time.Time) (int, error) {
+	if run.asked[assetID] {
+		// Asked for a workload of one of its pods, with its own needs.
+		return 0, nil
+	}
 	in, err := c.st.FindingInputs(ctx, assetID)
 	if err != nil {
 		return 0, err
@@ -143,10 +161,10 @@ func (c *SymbolChecker) check(ctx context.Context, assetID string, now time.Time
 		}
 		// A node agent that runs a pod of the workload is asked too: it
 		// sees the runtime layer and the processes of the pod.
-		n, err := c.askNodes(ctx, in.NodeContainers, needs, now)
+		n, err := c.askNodes(ctx, run, in.NodeContainers, needs, now)
 		return count + n, err
 	case asset.AgentID != "":
-		return c.askAgent(ctx, asset, needs, nil, runtimeID, now)
+		return c.askAgent(ctx, run, asset, &in, needs, nil, runtimeID, now)
 	case asset.ScanTargetID != "":
 		q := buildQuery(needs, containerRuntime(runtimeID))
 		if len(q.Files) == 0 {
@@ -159,8 +177,9 @@ func (c *SymbolChecker) check(ctx context.Context, assetID string, now time.Time
 
 // askAgent sends the agent of a host the query for needs and for extra,
 // the needs of workloads in the host's pod containers. runtimeID maps the
-// host's container names to runtime ids.
-func (c *SymbolChecker) askAgent(ctx context.Context, asset store.AssetDetail, needs, extra []SymbolNeed, runtimeID map[string]string, now time.Time) (int, error) {
+// host's container names to runtime ids. in are the host's inputs, nil
+// when it was asked in this run already.
+func (c *SymbolChecker) askAgent(ctx context.Context, run *symbolRun, asset store.AssetDetail, in *store.FindingInputs, needs, extra []SymbolNeed, runtimeID map[string]string, now time.Time) (int, error) {
 	if asset.AgentID == "" {
 		return 0, nil
 	}
@@ -177,10 +196,12 @@ func (c *SymbolChecker) askAgent(ctx context.Context, asset store.AssetDetail, n
 	}
 	if len(extra) > 0 {
 		// Workloads of several pods on the host ask through it in turn;
-		// a waiting query keeps what it asks.
+		// a query still waiting keeps what it asks. One the agent answered
+		// already is not asked again.
 		old, err := c.st.GoSymbolQueryFor(ctx, asset.ID, "")
 		switch {
-		case err == nil && old.CreatedAt.After(now.Add(-SymbolQueryTTL)):
+		case err == nil && old.CreatedAt.After(now.Add(-SymbolQueryTTL)) &&
+			(run.asked[asset.ID] || in == nil || !answeredSince(*in, old.CreatedAt)):
 			var oq report.GoSymbolQuery
 			if json.Unmarshal(old.Query, &oq) == nil {
 				q = mergeQuery(oq, q)
@@ -195,14 +216,29 @@ func (c *SymbolChecker) askAgent(ctx context.Context, asset store.AssetDetail, n
 	if err := c.deliver(ctx, agent.ID, q); err != nil {
 		return 0, err
 	}
+	run.asked[asset.ID] = true
 	return 1, nil
+}
+
+// answeredSince reports whether the asset has an answer checked at or after
+// t: its query from t was answered.
+func answeredSince(in store.FindingInputs, t time.Time) bool {
+	for _, byName := range in.SymbolResults {
+		for _, r := range byName {
+			if !r.CheckedAt.Before(t) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // askNodes asks the agents of the hosts that recently saw a workload's pod
 // containers about the needs of those containers, together with the
 // hosts' own needs: a host keeps one query at a time. One host is asked
-// per workload container.
-func (c *SymbolChecker) askNodes(ctx context.Context, nodes []store.FindingNodeContainer, needs []SymbolNeed, now time.Time) (int, error) {
+// per workload container. A host is read once per run: once asked, the
+// needs of further workloads join its query.
+func (c *SymbolChecker) askNodes(ctx context.Context, run *symbolRun, nodes []store.FindingNodeContainer, needs []SymbolNeed, now time.Time) (int, error) {
 	pick := map[string]store.FindingNodeContainer{}
 	for _, n := range nodes {
 		if _, ok := pick[n.Container]; !ok && n.Fresh && n.RuntimeID != "" {
@@ -227,19 +263,29 @@ func (c *SymbolChecker) askNodes(ctx context.Context, nodes []store.FindingNodeC
 	}
 	count := 0
 	for _, id := range hosts {
-		hin, err := c.st.FindingInputs(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
+		var hin *store.FindingInputs
+		var own []SymbolNeed
+		if !run.asked[id] {
+			in, err := c.st.FindingInputs(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return count, err
+			}
+			hin, own = &in, SymbolNeeds(in, now.Add(-SymbolRetryAfter))
 		}
-		if err != nil {
-			return count, err
-		}
-		host, err := c.st.GetAsset(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return count, err
+		host, ok := run.assets[id]
+		if !ok {
+			var err error
+			host, err = c.st.GetAsset(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return count, err
+			}
+			run.assets[id] = host
 		}
 		rt := runtimes[id]
 		for _, ct := range host.Containers {
@@ -247,7 +293,7 @@ func (c *SymbolChecker) askNodes(ctx context.Context, nodes []store.FindingNodeC
 				rt[ct.Name] = ct.RuntimeID
 			}
 		}
-		n, err := c.askAgent(ctx, host, SymbolNeeds(hin, now.Add(-SymbolRetryAfter)), extra[id], rt, now)
+		n, err := c.askAgent(ctx, run, host, hin, own, extra[id], rt, now)
 		if err != nil {
 			return count, err
 		}

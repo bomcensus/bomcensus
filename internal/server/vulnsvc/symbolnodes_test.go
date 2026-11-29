@@ -100,12 +100,17 @@ func TestSymbolCheckNodes(t *testing.T) {
 	}
 	c := NewSymbolChecker(f, f, nil)
 	now := time.Now()
-	n, err := c.check(context.Background(), "w", now)
+	run := newSymbolRun()
+	n, err := c.check(context.Background(), run, "w", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 2 || f.sent["ag"] != 1 {
 		t.Fatalf("queries %d, directives %v", n, f.sent)
+	}
+	// The host itself, later in the same run, keeps the merged query.
+	if n, err := c.check(context.Background(), run, "h", now); err != nil || n != 0 || f.sent["ag"] != 1 {
+		t.Fatalf("host after its workload: queries %d, directives %v, %v", n, f.sent, err)
 	}
 	// The exec path keeps its query for the scanner.
 	if q := f.query(t, "w", "web"); len(q.Files) != 1 {
@@ -127,7 +132,7 @@ func TestSymbolCheckNodes(t *testing.T) {
 		HostContainer: "app/api-1/web", RuntimeID: "rid-api", Fresh: true}}
 	f.inputs["w2"] = other
 	f.assets["w2"] = store.AssetDetail{Asset: store.Asset{ID: "w2", Kind: store.AssetWorkload}}
-	if _, err := c.check(context.Background(), "w2", now); err != nil {
+	if _, err := c.check(context.Background(), newSymbolRun(), "w2", now); err != nil {
 		t.Fatal(err)
 	}
 	containers = nil
@@ -139,13 +144,30 @@ func TestSymbolCheckNodes(t *testing.T) {
 		t.Fatalf("merged host query %v", containers)
 	}
 
+	// A query the agent answered is not asked again.
+	answered := host
+	answered.SymbolResults = map[string]map[string]store.GoSymbolResult{"x": {"n": {CheckedAt: now.Add(time.Second)}}}
+	f.inputs["h"] = answered
+	if _, err := c.check(context.Background(), newSymbolRun(), "w2", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	containers = nil
+	for _, file := range f.query(t, "h", "").Files {
+		containers = append(containers, file.Container)
+	}
+	slices.Sort(containers)
+	if !slices.Equal(containers, []string{"", "rid-api"}) {
+		t.Fatalf("host query after an answer %v", containers)
+	}
+	f.inputs["h"] = host
+
 	// A host that stopped reporting is not asked.
 	stale := wl
 	stale.NodeContainers = []store.FindingNodeContainer{{Container: "web", HostID: "h", RuntimeID: "rid-web"}}
 	f.inputs["w3"] = stale
 	f.assets["w3"] = store.AssetDetail{Asset: store.Asset{ID: "w3", Kind: store.AssetWorkload}}
 	before := f.sent["ag"]
-	if _, err := c.check(context.Background(), "w3", now); err != nil {
+	if _, err := c.check(context.Background(), newSymbolRun(), "w3", now); err != nil {
 		t.Fatal(err)
 	}
 	if f.sent["ag"] != before {
